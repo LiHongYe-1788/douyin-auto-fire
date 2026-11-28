@@ -8,8 +8,12 @@ on:
         type: boolean
         default: false
   schedule:
-    # GitHub cron 按 UTC 计算；北京 00:00 = UTC 前一天 16:00
-    - cron: "0 16 * * *"
+    # GitHub cron 按 UTC 计算，且整点最容易遇到排队丢弃，故错开分钟。
+    # 北京 00:05 = UTC 16:05；北京 22:45 = UTC 14:45。
+    # 原 "0 16 * * *" 自 2026-11-11 起连续 0 次触发，这里保留一个主触发点
+    # 并增加一个晚间备份点：即使凌晨那次被平台丢弃，当天 23:59 前仍有机会补上。
+    - cron: "5 16 * * *"
+    - cron: "45 14 * * *"
 
 concurrency:
   group: douyin-daily-sender
@@ -18,7 +22,7 @@ concurrency:
 jobs:
   send:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
@@ -28,11 +32,25 @@ jobs:
       DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
       DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
       HEADLESS: "true"
+      # 跨运行去重：同一天同一好友同一文案只发一次。
+      # 依赖下面 Restore send history 的 cache；没有缓存时退化为「本次运行内去重」。
+      PREVENT_DUPLICATES: "true"
+      # 单个好友打开失败时重试 3 次（每次重试前刷新私信页）。
+      TARGET_OPEN_RETRIES: "3"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Restore send history
+        uses: actions/cache@v4
+        with:
+          path: |
+            artifacts/*/history.json
+            artifacts/history.json
+          key: douyin-artifacts-${{ github.run_id }}
+          restore-keys: |
+            douyin-artifacts-
       - run: pip install -r requirements.txt
       - run: python -m playwright install --with-deps chromium
       - name: Write protected configuration
@@ -105,6 +123,38 @@ jobs:
           else
             python run.py
           fi
+      - name: Write job summary
+        if: always()
+        shell: bash
+        run: |
+          python - "$GITHUB_STEP_SUMMARY" "${{ github.event_name }}" <<'PY'
+          import glob
+          import json
+          import sys
+
+          out = open(sys.argv[1], "a", encoding="utf-8")
+          out.write("## 抖音续火花结果\n\n")
+          out.write(f"- 触发方式：{sys.argv[2]}\n\n")
+          found = False
+          for path in sorted(glob.glob("artifacts/*/result.json")):
+              found = True
+              account = path.split("/")[1]
+              try:
+                  data = json.load(open(path, encoding="utf-8"))
+              except Exception as exc:
+                  out.write(f"### {account}: result.json 读取失败（{exc}）\n\n")
+                  continue
+              results = data.get("results", [])
+              ok = [r for r in results if r.get("status") == "success"]
+              bad = [r for r in results if r.get("status") != "success"]
+              out.write(f"### {account}: 成功 {len(ok)}，失败 {len(bad)}\n\n")
+              for r in bad:
+                  out.write(f"- 失败：{r.get('target')} — {r.get('error')}\n")
+              out.write("\n")
+          if not found:
+              out.write("未找到 result.json，任务可能在账号配置阶段就已中断，请查看上方日志。\n")
+          out.close()
+          PY
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
