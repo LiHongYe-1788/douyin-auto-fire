@@ -33,7 +33,7 @@ jobs:
       DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
       HEADLESS: "true"
       # 跨运行去重：同一天同一好友同一文案只发一次。
-      # 依赖下面 Restore send history 的 cache；没有缓存时退化为「本次运行内去重」。
+      # 依赖下面 Restore/Save send history 的 cache。
       PREVENT_DUPLICATES: "true"
       # 单个好友打开失败时重试 3 次（每次重试前刷新私信页）。
       TARGET_OPEN_RETRIES: "3"
@@ -43,7 +43,8 @@ jobs:
         with:
           python-version: "3.11"
       - name: Restore send history
-        uses: actions/cache@v4
+        id: history-restore
+        uses: actions/cache/restore@v4
         with:
           path: |
             artifacts/*/history.json
@@ -123,6 +124,15 @@ jobs:
           else
             python run.py
           fi
+      - name: Save send history
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            artifacts/*/history.json
+            artifacts/history.json
+          key: douyin-artifacts-${{ github.run_id }}
       - name: Write job summary
         if: always()
         shell: bash
