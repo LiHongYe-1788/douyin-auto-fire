@@ -4,7 +4,7 @@ import asyncio
 
 from playwright.async_api import Locator, Page
 
-from app.selectors import CHAT_PANEL_MARKERS, MESSAGE_INPUTS, SEARCH_INPUTS
+from app.selectors import CHAT_PANEL_MARKERS, DOUYIN_CHAT_URL, MESSAGE_INPUTS, SEARCH_INPUTS
 
 
 class PageOperationError(RuntimeError):
@@ -12,6 +12,9 @@ class PageOperationError(RuntimeError):
 
 
 RETRY_DELAY_MS = 3_000
+# 搜索面板渲染窗口：先等 3 秒，未出现则重按回车再等 4 秒。
+RESULT_WAIT_MS = 3_000
+RESULT_RETRY_WAIT_MS = 4_000
 
 
 class DouyinChat:
@@ -34,10 +37,27 @@ class DouyinChat:
             except Exception as exc:
                 last_error = exc
                 if attempt < retries:
+                    # 同一页面状态下重复点搜索框会连续失败，重试前先刷新私信页，
+                    # 让搜索面板重新挂载（等价于人工重新进一次私信）。
                     await self.page.wait_for_timeout(RETRY_DELAY_MS)
+                    await self._recover_page()
         if last_error is not None:
             raise last_error
         raise PageOperationError("打开聊天失败")
+
+    async def _recover_page(self) -> None:
+        try:
+            await self.page.reload(wait_until="domcontentloaded", timeout=45_000)
+        except Exception:
+            try:
+                await self.page.goto(DOUYIN_CHAT_URL, wait_until="domcontentloaded", timeout=45_000)
+            except Exception:
+                return
+        try:
+            await self.page.wait_for_timeout(2_000)
+            await first_visible(self.page, SEARCH_INPUTS, self.timeout_ms)
+        except Exception:
+            return
 
     async def _open_target_once(self, name: str) -> None:
         search = await first_visible(self.page, SEARCH_INPUTS, self.timeout_ms)
@@ -50,14 +70,26 @@ class DouyinChat:
             await search.press("Enter")
         except Exception:
             pass
-        # 等搜索结果面板渲染完成；单字/短昵称搜索耗时更长，2 倍等待时间。
-        await self.page.wait_for_timeout(3_000)
+        # 等搜索结果面板渲染完成；单字/短昵称搜索耗时更长，未渲染则重按一次回车。
+        await self._wait_result_panel(search)
 
         result = await self._search_result(name)
         if result is None:
             raise PageOperationError("搜索不到目标好友")
         await result.click(force=True)
         await self._confirm_opened(name)
+
+    async def _wait_result_panel(self, search: Locator) -> None:
+        await self.page.wait_for_timeout(RESULT_WAIT_MS)
+        try:
+            panel = self.page.locator('[class*="SearchPanelitem"]')
+            if await panel.count() > 0:
+                return
+            await search.click()
+            await search.press("Enter")
+            await self.page.wait_for_timeout(RESULT_RETRY_WAIT_MS)
+        except Exception:
+            return
 
     async def _search_result(self, name: str) -> Locator | None:
         # 1) 搜索面板：先精确匹配昵称，再退回包含匹配。
