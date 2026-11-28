@@ -37,9 +37,9 @@ class SearchBoxNotReadyError(RuntimeError):
 
 
 # 私信页是 SPA，domcontentloaded 之后搜索框由 JS 异步挂载，冷启动时可能超过
-# 单轮等待窗口。这里做有限次数重试，并在需要时 reload，避免把慢渲染误判为认证失效。
-SEARCH_BOX_RETRIES = 3
-_SEARCH_RETRY_DELAY_MS = 1_500
+# 单轮等待窗口。这里做有限次数重试，每次失败都 reload，避免把慢渲染误判为认证失效。
+SEARCH_BOX_RETRIES = 4
+_SEARCH_RETRY_DELAY_MS = 2_000
 
 
 # Collects only safe, whitelisted attributes. It deliberately reads no
@@ -56,8 +56,8 @@ _DOM_SNAPSHOT_JS = """() => {
   return {
     inputs: Array.from(document.querySelectorAll('input')).map(attrs),
     textareas: Array.from(document.querySelectorAll('textarea')).map(attrs),
-    contenteditable_count: document.querySelectorAll('[contenteditable="true"]').length,
-    role_textbox_count: document.querySelectorAll('[role="textbox"]').length,
+    contenteditable_count: document.querySelectorAll('[contenteditable=\"true\"]').length,
+    role_textbox_count: document.querySelectorAll('[role=\"textbox\"]').length,
   };
 }"""
 
@@ -131,7 +131,7 @@ async def open_private_messages(page: Page, timeout_ms: int = 15_000) -> None:
     # 3. Detect the friend search box. The chat page is a SPA whose search box is
     #    mounted asynchronously after domcontentloaded; a single detection round
     #    occasionally misses it on a cold runner. Retry a few times, reloading the
-    #    page when the first round fails, before concluding anything.
+    #    page on every failed round, before concluding anything.
     for attempt in range(1, SEARCH_BOX_RETRIES + 1):
         matched = await _first_visible_selector(page, SEARCH_INPUTS, timeout_ms)
         if matched is not None:
@@ -145,16 +145,13 @@ async def open_private_messages(page: Page, timeout_ms: int = 15_000) -> None:
         if await _any_visible(page, LOGIN_REQUIRED_MARKERS, timeout_ms=2_000):
             raise AuthenticationError("进入抖音私信页面后登录状态失效")
         if attempt < SEARCH_BOX_RETRIES:
-            LOGGER.warning("未检测到好友搜索框，第 %d/%d 次尝试，准备重试", attempt, SEARCH_BOX_RETRIES)
-            if attempt == 1:
-                # Reload once: a fresh load usually mounts the SPA search box.
-                try:
-                    await page.reload(wait_until="domcontentloaded", timeout=45_000)
-                except Exception:
-                    LOGGER.exception("reload 失败，改为重新访问私信页面")
-                    await page.goto(DOUYIN_CHAT_URL, wait_until="domcontentloaded", timeout=45_000)
-            else:
-                await page.wait_for_timeout(_SEARCH_RETRY_DELAY_MS)
+            LOGGER.warning("未检测到好友搜索框，第 %d/%d 次尝试，准备重新加载", attempt, SEARCH_BOX_RETRIES)
+            try:
+                await page.reload(wait_until="domcontentloaded", timeout=45_000)
+            except Exception:
+                LOGGER.exception("reload 失败，改为重新访问私信页面")
+                await page.goto(DOUYIN_CHAT_URL, wait_until="domcontentloaded", timeout=45_000)
+            await page.wait_for_timeout(_SEARCH_RETRY_DELAY_MS)
 
     # 4. Search box is still missing after all attempts: emit a safe structural
     #    diagnostic and choose the exception type based on evidence. Only an
@@ -285,6 +282,7 @@ def _normalize_cookies(cookies: list[Any]) -> list[dict[str, Any]]:
                 "sameSite": _normalize_same_site(cookie.get("sameSite")),
             }
         )
+
     if not normalized:
         raise ConfigError("DOUYIN_COOKIE 没有有效 Cookie")
     return normalized
