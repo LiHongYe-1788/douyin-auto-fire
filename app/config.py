@@ -70,13 +70,24 @@ def load_task(settings: Settings) -> TaskConfig:
     if not stickers and legacy_stickers_path.exists():
         stickers = _load_stickers(legacy_stickers_path)
     target_open_retries = raw.get("target_open_retries", 1)
+    # 允许用环境变量覆盖，便于在 workflow 里统一调参而不必改每个账号的 Secret。
+    env_retries = _env_int("TARGET_OPEN_RETRIES")
+    if env_retries is not None:
+        target_open_retries = env_retries
     if isinstance(target_open_retries, bool) or not isinstance(target_open_retries, int) or target_open_retries < 0:
         raise ConfigError("target_open_retries 必须是非负整数")
     target_open_timeout_seconds = _number(
         raw.get("target_open_timeout_seconds", 15), "target_open_timeout_seconds"
     )
+    env_open_timeout = _env_int("TARGET_OPEN_TIMEOUT_SECONDS")
+    if env_open_timeout is not None:
+        target_open_timeout_seconds = float(env_open_timeout)
     if target_open_timeout_seconds <= 0:
         raise ConfigError("target_open_timeout_seconds 必须大于 0")
+    prevent_duplicates = raw.get("prevent_duplicates", False)
+    env_prevent_duplicates = _env_bool("PREVENT_DUPLICATES")
+    if env_prevent_duplicates is not None:
+        prevent_duplicates = env_prevent_duplicates
     task = TaskConfig(
         task_id=_non_empty_string(raw.get("task_id", "daily-streak"), "task_id"),
         timezone=_non_empty_string(raw.get("timezone", "Asia/Shanghai"), "timezone"),
@@ -85,7 +96,7 @@ def load_task(settings: Settings) -> TaskConfig:
         interval_min=interval_min,
         interval_max=interval_max,
         continue_on_error=raw.get("continue_on_error", True),
-        prevent_duplicates=raw.get("prevent_duplicates", False),
+        prevent_duplicates=prevent_duplicates,
         target_open_retries=target_open_retries,
         target_open_timeout_seconds=target_open_timeout_seconds,
     )
@@ -205,6 +216,23 @@ def _parse_bool(value: str, label: str) -> bool:
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise ConfigError(f"{label} 必须是 true 或 false")
+
+
+def _env_bool(name: str) -> bool | None:
+    value = _optional_env(name)
+    if value is None:
+        return None
+    return _parse_bool(value, name)
+
+
+def _env_int(name: str) -> int | None:
+    value = _optional_env(name)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ConfigError(f"{name} 必须是整数") from exc
 
 
 def _non_empty_string(value: Any, label: str) -> str:
