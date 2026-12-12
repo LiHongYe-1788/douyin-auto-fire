@@ -1,0 +1,44 @@
+name: Keeper (dispatch sender)
+
+# 作用：在不依赖任何个人 PAT 的前提下，提供两条额外的触发通道：
+#   1) push 改动 .github/keepalive.txt 即立刻触发一次发送（网页上点几下就能手动补火花）
+#   2) 每 3 小时由本 workflow 再 dispatch 一次 send.yml（与 send.yml 自带 schedule 互为备份）
+# 使用仓库自带的 GITHUB_TOKEN，无需 secrets、不会过期。
+
+on:
+  push:
+    paths:
+      - .github/keepalive.txt
+  workflow_dispatch:
+  schedule:
+    - cron: "37 */3 * * *"
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch send.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /tmp/resp.txt -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/send.yml/dispatches" \
+            -d '{"ref":"main","inputs":{"dry_run":"false"}}')
+          echo "HTTP $code"
+          cat /tmp/resp.txt || true
+          if [ "$code" != "204" ]; then
+            echo "::error::dispatch 失败，HTTP $code"
+            exit 1
+          fi
+          echo "已触发 Send Douyin Messages"
