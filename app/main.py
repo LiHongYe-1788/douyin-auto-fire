@@ -36,6 +36,11 @@ async def run(dry_run: bool = False, env_file: str | None = None) -> int:
 
     history = History(settings.artifacts_dir / "history.json")
     run_date = history.run_date(task.timezone)
+    # 一天内可能被多个触发源（GitHub 定时 / 外部 cron / 手动）拉起多次：
+    # 只要当天已全部成功，后续触发直接秒退，避免重复开浏览器浪费 Actions 分钟。
+    if not dry_run and task.prevent_duplicates and history.is_done(task.task_id, run_date):
+        LOGGER.info("今日（%s）已全部完成，本次触发跳过", run_date)
+        return 0
     results: list[TargetResult] = []
     screenshots: list[Path] = []
     fatal_error: Exception | None = None
@@ -138,6 +143,8 @@ async def run(dry_run: bool = False, env_file: str | None = None) -> int:
     succeeded = sum(result.status == "success" for result in results)
     failed = sum(result.status == "failed" for result in results)
     LOGGER.info("执行结束: 成功 %d，失败 %d", succeeded, failed)
+    if not dry_run and failed == 0 and fatal_error is None and task.prevent_duplicates:
+        history.mark_done(task.task_id, run_date)
     if fatal_error is not None:
         raise fatal_error
     return 1 if failed else 0
