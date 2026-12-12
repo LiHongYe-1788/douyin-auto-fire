@@ -8,12 +8,12 @@ on:
         type: boolean
         default: false
   schedule:
-    # GitHub cron 按 UTC 计算，且整点最容易遇到排队丢弃，故错开分钟。
-    # 北京 00:05 = UTC 16:05；北京 22:45 = UTC 14:45。
-    # 原 "0 16 * * *" 自 2026-11-11 起连续 0 次触发，这里保留一个主触发点
-    # 并增加一个晚间备份点：即使凌晨那次被平台丢弃，当天 23:59 前仍有机会补上。
-    - cron: "5 16 * * *"
-    - cron: "45 14 * * *"
+    # GitHub cron 按 UTC。官方 schedule 不可靠（会漂移甚至整段丢触发：
+    # 2026-11-11～11-30 整段未触发，12-10 起又整段归零），
+    # 所以改成每 3 小时打一枪，一天 8 次机会（本地 02:17/05:17/08:17/11:17/14:17/17:17/20:17/23:17）。
+    # 重复触发是安全的：PREVENT_DUPLICATES + history cache 保证同一好友同一天只发一次，
+    # 当天全部成功后后续触发会直接秒退（app/main.py 里的 is_done 判断）。
+    - cron: "17 */3 * * *"
 
 concurrency:
   group: douyin-daily-sender
@@ -162,7 +162,7 @@ jobs:
                   out.write(f"- 失败：{r.get('target')} — {r.get('error')}\n")
               out.write("\n")
           if not found:
-              out.write("未找到 result.json，任务可能在账号配置阶段就已中断，请查看上方日志。\n")
+              out.write("未找到 result.json，任务可能在账号配置阶段就已中断，或当天已完成被跳过，请查看上方日志。\n")
           out.close()
           PY
       - name: Upload diagnostics
