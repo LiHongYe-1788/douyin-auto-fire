@@ -38,6 +38,20 @@ class History:
         self.entries[key] = {"status": "success", "finished_at": datetime.now().astimezone().isoformat()}
         self._save()
 
+    def done_key(self, task_id: str, run_date: str) -> str:
+        return f"{task_id}:{run_date}:__all_done__"
+
+    def is_done(self, task_id: str, run_date: str) -> bool:
+        entry = self.entries.get(self.done_key(task_id, run_date))
+        return isinstance(entry, dict) and entry.get("status") == "success"
+
+    def mark_done(self, task_id: str, run_date: str) -> None:
+        self.entries[self.done_key(task_id, run_date)] = {
+            "status": "success",
+            "finished_at": datetime.now().astimezone().isoformat(),
+        }
+        self._save()
+
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(".tmp")
