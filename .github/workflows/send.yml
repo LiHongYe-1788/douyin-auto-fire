@@ -12,7 +12,7 @@ on:
     # 2026-11-11～11-30 整段未触发，12-10 起又整段归零），
     # 所以改成每 3 小时打一枪，一天 8 次机会（本地 02:17/05:17/08:17/11:17/14:17/17:17/20:17/23:17）。
     # 重复触发是安全的：PREVENT_DUPLICATES + history cache 保证同一好友同一天只发一次，
-    # 当天全部成功后后续触发会直接秒退（app/main.py 里的 is_done 判断）。
+    # 当天全部成功后后续触发会在开浏览器之前就秒退（app/main.py 里的 is_done 判断）。
     - cron: "17 */3 * * *"
 
 concurrency:
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
-      contents: read
+      contents: write
     env:
       DOUYIN_COOKIE: ${{ secrets.DOUYIN_COOKIE }}
       DOUYIN_CONFIG: ${{ secrets.DOUYIN_CONFIG }}
@@ -162,9 +162,42 @@ jobs:
                   out.write(f"- 失败：{r.get('target')} — {r.get('error')}\n")
               out.write("\n")
           if not found:
-              out.write("未找到 result.json，任务可能在账号配置阶段就已中断，或当天已完成被跳过，请查看上方日志。\n")
+              out.write("未找到 result.json：任务可能在账号配置阶段就已中断，或当天已完成被跳过，请查看上方日志。\n")
           out.close()
           PY
+      # 仓库未开启 Issues，改把失败详情落到仓库文件里，无需登录即可查看：
+      # https://raw.githubusercontent.com/{owner}/{repo}/main/status/last-run.md
+      - name: Record failure log
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        run: |
+          mkdir -p status
+          {
+            echo "# 最近一次失败运行"
+            echo ""
+            echo "- 时间（UTC）：$(date -u '+%Y-%m-%d %H:%M')"
+            echo "- 触发方式：${{ github.event_name }}"
+            echo "- 运行号：#${{ github.run_number }}"
+            echo "- 链接：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo ""
+            if [ -f "$GITHUB_STEP_SUMMARY" ]; then cat "$GITHUB_STEP_SUMMARY"; fi
+            echo ""
+            echo "## 各账号 run.log 末尾（好友名已脱敏）"
+            for f in artifacts/*/run.log; do
+              [ -f "$f" ] || continue
+              echo ""
+              echo "### $f"
+              echo '```'
+              tail -n 40 "$f"
+              echo '```'
+            done
+          } > status/last-run.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add status/last-run.md
+          git commit -m "记录失败运行 #${{ github.run_number }}" || exit 0
+          git push
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
